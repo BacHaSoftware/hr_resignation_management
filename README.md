@@ -1,6 +1,8 @@
 
 <a name="readme-top"></a>
 
+[Odoo 20 release notes](RELEASE_NOTES.md)
+
 <!-- PROJECT DETAILS -->
 <br />
 <div align="center">
