@@ -28,6 +28,16 @@ registry.category("web_tour.tours").add("bhs_rsg_main_flow_tour", {
             run: "editor Leaving for personal reasons",
         },
         {
+            content: "Departure reason required by OpenHRMS 20",
+            trigger: ".o_field_widget[name=reason_category_id] input",
+            run: "edit Resigned",
+        },
+        {
+            content: "Select departure reason",
+            trigger: "a.dropdown-item:contains(Resigned)",
+            run: "click",
+        },
+        {
             content: "Leave figures are shown",
             trigger: ".o_field_widget[name=revoked_allocation]",
         },

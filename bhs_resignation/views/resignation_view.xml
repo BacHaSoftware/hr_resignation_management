@@ -24,6 +24,10 @@
                 <xpath expr="//field[@name='state']" position="replace">
                     <field name="state" widget="statusbar" statusbar_visible="draft,confirm,manager_approved,handed_over"/>
                 </xpath>
+                <xpath expr="//header" position="inside">
+                    <button string="Set to Draft" type="object" name="action_reset_to_draft"
+                            groups="hr.group_hr_user" invisible="state != 'approved'"/>
+                </xpath>
                 <xpath expr="//button[@name='action_approve_resignation']" position="replace">
                     <button string="Manager Approve" type="object" groups="hr.group_hr_user" name="manager_approved_resignation" invisible="state != 'confirm'" class="oe_highlight"/>
                     <button string="Complete Hand over" type="object" name="complete_hand_over_resignation" invisible="state != 'manager_approved'" class="oe_highlight"/>
@@ -32,9 +36,8 @@
                 <xpath expr="//button[@name='action_reject_resignation']" position="replace">
                     <button string="Reject" type="object" groups="hr.group_hr_user" name="action_reject_resignation" invisible="state not in ['confirm','manager_approved','handed_over']"/>
                 </xpath>
-                <xpath expr="//field[@name='employee_contract']" position="attributes">
-                    <attribute name="readonly">True</attribute>
-                    <attribute name="force_save">True</attribute>
+                <xpath expr="//field[@name='joined_date']" position="after">
+                    <field name="employee_contract" readonly="1" force_save="1"/>
                 </xpath>
                 <xpath expr="//field[@name='notice_period']" position="attributes">
                     <attribute name="invisible">True</attribute>

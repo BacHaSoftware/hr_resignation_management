@@ -2,7 +2,7 @@
 import calendar
 import logging
 from datetime import date, datetime, timedelta
-from odoo import models, fields, api, _
+from odoo import SUPERUSER_ID, models, fields, api, _
 from odoo.exceptions import AccessError, UserError, ValidationError
 
 _logger = logging.getLogger(__name__)
@@ -59,7 +59,11 @@ class ResignationChecklistTemplate(models.Model):
 class HrResignation(models.Model):
     _inherit = 'hr.resignation'
 
-    resignation_type = fields.Selection(selection_add=RESIGNATION_TYPE, help="Select the type of resignation: normal "
+    def unlink(self):
+        self._check_group('hr.group_hr_manager', _('Only HR managers can delete resignation requests.'))
+        return super().unlink()
+
+    resignation_type = fields.Selection(RESIGNATION_TYPE, help="Select the type of resignation: normal "
                                         "resignation or fired by the company", default='resigned')
 
     checklist_ids = fields.One2many('hr.resignation.checklist', 'resignation_id', required=True)
@@ -240,23 +244,38 @@ class HrResignation(models.Model):
                 template.sudo().send_mail(rec.id, email_values={'email_to': manager_email}, force_send=True)
 
     def action_confirm_resignation(self):
-        # Base Confirm button: mail the manager, only for the requests confirmed now
-        drafts = self.filtered(lambda r: r.state == 'draft')
-        res = super().action_confirm_resignation()
+        self.check_access('write')
+        drafts = self.filtered(lambda rec: rec.state == 'draft')
+        for rec in self:
+            rec._check_state(['draft', 'confirm'])
+        for rec in drafts:
+            if not rec.joined_date:
+                raise ValidationError(_('Please set a Joining Date for employee'))
+            if rec.joined_date >= rec.expected_revealing_date:
+                raise ValidationError(_('Last date of the Employee must be anterior to Joining date'))
+            rec.sudo().write({'state': 'confirm', 'resign_confirm_date': fields.Date.today()})
         drafts._send_confirm_mail()
-        return res
+        return True
 
     def confirm_resignation(self):
+        self.check_access('write')
         if self.joined_date:
             if self.joined_date >= self.expected_revealing_date:
                 raise ValidationError(_('Last date of the Employee must be anterior to Joining date'))
             for rec in self:
                 rec._check_state(['draft'])
-                rec.state = 'confirm'
-                rec.resign_confirm_date = str(datetime.now())
+                rec.sudo().write({'state': 'confirm', 'resign_confirm_date': fields.Date.today()})
             self._send_confirm_mail()
         else:
             raise ValidationError(_('Please set joining date for employee'))
+
+    def action_cancel_resignation(self):
+        self.check_access('write')
+        for rec in self:
+            if rec.state != 'draft' and not self.env.user.has_group('hr.group_hr_user'):
+                raise AccessError(_('Only HR officers can cancel a confirmed resignation.'))
+            rec.sudo().state = 'cancel'
+        return True
 
     def manager_approved_resignation(self):
         # HR officer step
@@ -293,18 +312,19 @@ class HrResignation(models.Model):
             raise ValidationError(_('Please set joining date for employee'))
 
     def complete_hand_over_resignation(self):
+        self.check_access('write')
         if self.joined_date:
             if self.joined_date >= self.expected_revealing_date:
                 raise ValidationError(_('Last date of the Employee must be anterior to Joining date'))
             for rec in self:
                 # a second hand over only completes the employee items again
                 rec._check_state(['manager_approved', 'handed_over'])
-                rec.complete_employee_checklist = True
+                rec.sudo().complete_employee_checklist = True
                 for chk_emp in rec.checklist_ids:
                     if chk_emp.type == "employee":
                         chk_emp.check_box = True
 
-                rec.state = 'handed_over'
+                rec.sudo().state = 'handed_over'
                 if not rec.checklist_ids.filtered(lambda r: r.type != 'employee'):
                     use_for = rec._checklist_use_for()
 
@@ -320,7 +340,7 @@ class HrResignation(models.Model):
                         }
                         checlist_vals.append((0, 0, checlist_value))
 
-                    rec.checklist_ids = checlist_vals
+                    rec.sudo().checklist_ids = checlist_vals
                     # Tell the manager the handover is done (manager and HR complete the remaining items)
                     resignation_mail = self.env.ref('bhs_resignation.mail_template_resignation_handed_over',
                                                     raise_if_not_found=False)
@@ -360,13 +380,19 @@ class HrResignation(models.Model):
         # Odoo 20: hr_resignation cancels the departure, unarchives the employee, clears resigned/fired and
         # restores its user
         self._check_group('hr.group_hr_user', _('Only HR officers can reset a resignation request to draft.'))
-        res = super().action_reset_to_draft()
+        self._check_state(['cancel', 'approved'])
         for rec in self:
+            if rec.employee_id.departure_id:
+                rec.employee_id.sudo().action_cancel_departure()
+                if rec.employee_id.user_id:
+                    rec.employee_id.user_id.sudo().action_unarchive()
+            rec.state = 'draft'
+            rec._reset_employee_exit_flags()
             rec.employee_id.retired = False
             rec.checklist_ids = False
             # the employee is active again (super): give back the leaves refused when the request was applied
             rec._restore_refused_leaves()
-        return res
+        return True
 
     def _restore_refused_leaves(self):
         """Put each leave refused by this request back to its previous state. A leave that no longer exists or is no
@@ -377,7 +403,7 @@ class HrResignation(models.Model):
             return
         # leave_fast_create: the approval checks of hr.leave.write (double validation rules) ignore sudo, the user
         # resetting the request may have no Time Off rights
-        Leave = self.env['hr.leave'].sudo().with_context(leave_fast_create=True)
+        Leave = self.env['hr.leave'].with_user(SUPERUSER_ID).with_context(leave_fast_create=True)
         failed = restored = Leave
         for leave_id, state in stored.items():
             leave = Leave.browse(int(leave_id)).exists()
@@ -469,6 +495,29 @@ class HrResignation(models.Model):
             # leaves were refused above, so the hr_holidays departure cleanup is skipped.
             utc_self.with_context(bhs_resignation_keep_leaves=True)._register_departure(
                 self.approved_revealing_date, self._departure_reason())
+
+    def _register_departure(self, last_day, reason):
+        """Apply Odoo 20 departure record after BHS leave refusal."""
+        self.ensure_one()
+        employee = self.employee_id.sudo()
+        departure = employee.departure_id
+        if not departure:
+            departure = self.env['hr.employee.departure'].sudo().create({
+                'employee_id': employee.id,
+                'departure_reason_id': reason.id,
+                'dismissal_date': last_day,
+                'action_date': fields.Date.context_today(self),
+            })
+        if not departure.apply_date:
+            departure.with_context(self.env.context).action_register()
+
+    def _departure_reason(self):
+        self.ensure_one()
+        xmlid = {
+            'fired': 'hr.departure_fired',
+            'retired': 'hr.departure_retired',
+        }.get(self.resignation_type, 'hr.departure_resigned')
+        return self.env.ref(xmlid)
 
     def _refuse_leaves_after(self, last_day):
         """Refuse the leaves of the employee after the last day through the Time Off refusal (sudo: the HR manager

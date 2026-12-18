@@ -307,6 +307,7 @@ class TestResignationApproval(ResignationCommon):
         self._approve(res)
         self.assertEqual(self.employee.departure_reason_id, self.env.ref('hr.departure_retired'))
         res.with_user(self.manager).action_reset_to_draft()
+        res.with_user(self.manager).unlink()
         res2 = self._handed_over(resignation_type='fired')
         self._approve(res2)
         self.assertEqual(self.employee.departure_reason_id, self.env.ref('hr.departure_fired'))

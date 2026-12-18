@@ -1,6 +1,6 @@
 {
     'name': "HR Resignation Management",
-    'version': '20.0.1.0.3',
+    'version': '20.0.1.0.4',
     'description': """
        A product of Bac Ha Software provides solution to resignation process for employees
     """,
